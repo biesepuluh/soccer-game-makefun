@@ -105,3 +105,54 @@ gameplay:
   (`?demo=1&scene=...&freeze=1`), and `.makefun/owner.json` added as
   the GitHub claim file.
 - README run instructions updated for the new layout.
+
+## Strengthening pass (2026-12-08, before round 2)
+
+The contest counts the latest entry, so the game was deepened rather
+than merely changed. Judging compares screenshots and a code outline,
+so every addition is both playable and visible:
+
+- **Stadium presentation:** crowd ends behind each goal (precomputed,
+  deterministic), corner floodlight glow, ad boards, worn patches in
+  front of the goals, striped kits with shorts, hair, facing wedges,
+  and role tags under every player.
+- **Goalkeeper dives:** keepers read incoming shots, step to the
+  predicted crossing point with a fixed per-shot reading error, and
+  dive at full stretch to turn fast or chipped shots away; catches
+  and deflections both count as saves.
+- **Chip shots:** a full-charge strike lobs the ball (height physics:
+  gravity, bounce, separate ground shadow). Outfield players cannot
+  gather it mid-air; keepers must dive or catch it below head height.
+- **Stamina and skill dash:** sprinting drains a stamina meter with
+  an exhausted state; `F` triggers a short dash burst that costs
+  stamina and shrugs off tackles timed during the burst.
+- **Formations:** Balanced 2-1-1, Attacking 1-1-2, and Defensive
+  2-2-1 selectable in the menu (keys 1/2/3); the red AI answers with
+  an attacking shape on Hard. Kickoff taker is the most advanced
+  outfield player, so the striker-less shape restarts correctly.
+- **Cup Run:** three knockout rounds (Easy, Normal, Hard); a win
+  advances, a draw replays, a loss ends the run, and champions get a
+  trophy screen.
+- **Statistics and commentary:** shots on target, saves, pass
+  completion and accuracy, per-player goals/shots/saves/tackles, an
+  MVP award, a possession split bar with a momentum needle, and an
+  event commentary ticker (goals, saves, posts, tackles, late drama).
+- **AI depth:** red urgency when trailing late (earlier shots, wider
+  corner aim), blue overlapping defender runs in the final third.
+- **Scenarios:** screenshots regenerated from four deterministic
+  scenes — keeper save, charged attack, goal celebration (confetti
+  pre-stepped mid-burst, net bulge, scorer ring), and a Cup Run
+  full-time panel.
+
+Verification for this pass (headless Chromium via CDP, `file://`):
+`node --check` clean; zero console errors and zero runtime
+exceptions; network requests only for the three local files; a
+scripted 40-second match stayed finite with both teams shooting,
+saving, and passing (Red won it 2–0 against the scripted blue
+inputs); a full-charge chip reached z=61 and forced a diving save;
+the save scenario resolved to a registered save; dash drained
+stamina 1.00 → 0.69; a Cup Run quarter-final win advanced to the
+semi-final; keeper balance was tuned with 18 scripted shooting
+trials so placed corner shots beat the dive while central shots are
+saved. `main.ts` ran twice with byte-identical output
+(dossier.json 1,071,755 bytes, under the 1,572,864-byte cap).
