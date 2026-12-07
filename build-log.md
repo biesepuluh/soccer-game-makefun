@@ -85,3 +85,23 @@ Final local verification was performed in headless Chromium against the `file://
 2. Confirm the pushed commit contains `index.html`, `styles.css`, `game.js`, `README.md`, `build-log.md`, and the four screenshots.
 3. Sign in to make.fun as the owner and submit the public repository/commit link for the soccer-game bounty before the deadline.
 4. Attach or reference the agent transcript/build log if the submission form asks for it separately.
+
+## Kit-layout restructure (2026-12-08)
+
+The first submission attempt stopped at the wallet-signing step, and the
+submit-time checks named kit requirements the flat layout did not meet.
+The entry was restructured to the starter-kit layout without changing
+gameplay:
+
+- `index.html`, `styles.css`, `game.js` moved unchanged into `game/`
+  (relative references already pointed at sibling files).
+- `vendor/makefun-game.ts` copied byte-for-byte from the kit starter;
+  `serve.ts` copied from the starter for local play.
+- `main.ts` written for this entry: clears the hand-in area, copies
+  `game/` and `screenshots/` in a fixed order, and writes
+  `dossier.json` via `buildDossier` under the bounty's scorer caps.
+- `LICENSE` added (MIT with SPDX identifier), `shots.json` added
+  mapping each screenshot to its deterministic demo scene
+  (`?demo=1&scene=...&freeze=1`), and `.makefun/owner.json` added as
+  the GitHub claim file.
+- README run instructions updated for the new layout.

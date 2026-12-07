@@ -6,14 +6,23 @@ A complete, original five-a-side arcade soccer game that runs entirely offline i
 
 ## How to run
 
-Open `index.html` directly in a desktop browser. No server, build step, account, network connection, or external asset is required.
+Open `game/index.html` directly in a desktop browser, or serve the entry the make.fun way:
 
-The entry point is intentionally a static site:
+```sh
+node serve.ts        # play at http://localhost:8080
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts   # write the hand-in dossier
+```
 
-- `index.html` — page shell and canvas
-- `styles.css` — responsive 16:9 layout
-- `game.js` — game state, input, AI, physics, rendering, audio, and match flow
-- `screenshots/` — 1280×720 gameplay screenshots
+No build step, account, network connection, or external asset is required. The repository follows the make.fun game-kit layout:
+
+- `main.ts` — hand-in program: copies `game/` and `screenshots/` to the output directory and writes `dossier.json`
+- `serve.ts` — tiny local static server for `game/`
+- `vendor/makefun-game.ts` — vendored make.fun dossier library (unmodified)
+- `game/index.html` — page shell and canvas
+- `game/styles.css` — responsive 16:9 layout
+- `game/game.js` — game state, input, AI, physics, rendering, audio, and match flow
+- `screenshots/` — 1280×720 gameplay screenshots (see `shots.json` for the deterministic scenes)
+- `LICENSE` — MIT
 
 ## Controls
 
