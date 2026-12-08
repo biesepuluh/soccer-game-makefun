@@ -156,3 +156,65 @@ semi-final; keeper balance was tuned with 18 scripted shooting
 trials so placed corner shots beat the dive while central shots are
 saved. `main.ts` ran twice with byte-identical output
 (dossier.json 1,071,755 bytes, under the 1,572,864-byte cap).
+
+## Hero-save, through-ball, and replay pass (2026-12-08, before round 3)
+
+Round 1 ranked the entry 7295 of 9305, far outside the 50 paid
+places. Judging compares screenshots and a code outline pairwise,
+so this pass makes the first screenshot a hero shot and adds a
+mechanic that is both visible in the renders and readable as depth
+in the code — while keeping the game verified and stable:
+
+- **Hero save scene:** the save scenario is now the Cup Final with
+  12 seconds left and Blue protecting a 2–1 lead. The keeper is at
+  maximum stretch with fingertips exactly on the ball, a curved
+  gold shot arc runs from the striker's boot through the ball to a
+  red target ring on the top corner, the ball trail and a contact
+  starburst mark the peak instant, floodlight beams sweep the
+  goalmouths, the crowd ends bounce, and a full-width SAVED banner
+  names the keeper and the final. The same arc, starburst, and
+  banner fire in live play on every diving save, and shooters show
+  a follow-through leg pose.
+- **Through-balls:** `Shift+E` / `T` (or Shift + right-click)
+  threads the ball into space ahead of the best runner. Runner
+  choice scores forward progress, space at the diagonal lead
+  point, lane clearance past defenders, a penalty for lead points
+  in the opposing keeper's lap, and mouse-aim alignment. The ball
+  is aimed at the meeting point on the runner's diagonal so he
+  collects it in stride; the runner sprints at 1.3× to meet it.
+  Blue forwards and midfielders make proactive diagonal runs, and
+  the live cyan lane plus gold run arrow preview the option while
+  blue holds the ball.
+- **AI depth:** the red carrier threads through-balls when a runner
+  is in behind with a clear lane and switches play to the far side
+  when his flank is crowded; goalkeepers on both sides distribute
+  to the teammate with the most space and the clearest lane.
+  Through balls attempted/completed join the full-time statistics
+  table.
+- **Instant replays:** every goal records the shot origin, the
+  crossing point, and the scorer. The celebration draws the
+  trajectory on the main pitch and shows a broadcast REPLAY panel
+  with a mini-pitch trajectory, the scorer's name, and the score.
+- **Scenarios:** save, attack, and goal scenes restaged as one
+  Cup Final story (2–1 save at 0:12, 2–2 through-ball attack at
+  0:38, 3–2 winner with replay at 0:29).
+
+Verification for this pass (headless Chromium via CDP, `file://`):
+`node --check` clean; no external URLs or network APIs in the game
+files; zero console errors and zero runtime exceptions; network
+requests only for the three local files. A scripted 40-second match
+stayed finite with the ball in both halves (x 43–1165) and both
+teams shooting (Blue 2, Red 6), passing (7/11), saving (4/2), and
+tackling (3/5). The through-ball test fired from the attack scene:
+the preview picked Blue #9, the ball was threaded to his diagonal
+lead point, and he collected it in behind (throughDone 1 → 2,
+owner Blue #9 after 31 steps); an earlier run showed the red AI
+completing 3 of 9 through-balls in open play. The replay test
+scored a placed shot and produced the replay record (Blue #9,
+3–2) in goal mode. The save scenario resolved to a registered
+save (Blue saves 3 → 4) with the score protected at 2–1. All four
+screenshots regenerated at 1280×720 from the deterministic scenes
+and visually inspected. `main.ts` ran twice with byte-identical
+output (dossier.json 1,180,676 bytes, under the 1,572,864-byte
+cap; largest screenshot 215,071 bytes, under the 262,144-byte
+per-shot cap).
