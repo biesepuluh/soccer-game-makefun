@@ -4,8 +4,9 @@
   Turbo Turf Soccer
   A complete offline five-a-side browser soccer game.
   Structure: configuration, utilities, audio, input, match state,
-  formations and cup progression, player stamina and skill moves, AI,
-  ball physics (including chipped shots and goalkeeper dives),
+  formations and cup progression, player stamina and skill moves,
+  through-balls and switch play, AI, ball physics (including chipped
+  shots, shot arcs and goalkeeper dives), instant goal replays,
   statistics and commentary, stadium rendering, deterministic
   scenarios, and the main loop.
 */
@@ -187,7 +188,7 @@ const game = {
   kickoffTeam: 'blue',
   score: { blue: 0, red: 0 },
   players: [],
-  ball: { x: FIELD.cx, y: FIELD.cy, vx: 0, vy: 0, z: 0, vz: 0, owner: null, intended: null, shotBy: null, lastTouch: null, noCaptureUntil: 0, spin: 0, trail: [] },
+  ball: { x: FIELD.cx, y: FIELD.cy, vx: 0, vy: 0, z: 0, vz: 0, owner: null, intended: null, shotBy: null, lastTouch: null, noCaptureUntil: 0, spin: 0, trail: [], shotOrigin: null, shotChip: false, through: false, throughTarget: null, throughUntil: 0 },
   activeId: null,
   charge: 0,
   charging: false,
@@ -202,13 +203,18 @@ const game = {
   ticker: '',
   tickerTimer: 0,
   netBulge: { side: null, t: 0 },
-  minuteWarned: false
+  minuteWarned: false,
+  saveBanner: 0,
+  saveInfo: null,
+  lastShotArc: null,
+  replay: null,
+  lastThrough: null
 };
 
 function freshStats() {
   return {
-    blue: { shots: 0, onTarget: 0, passes: 0, passDone: 0, tackles: 0, saves: 0 },
-    red: { shots: 0, onTarget: 0, passes: 0, passDone: 0, tackles: 0, saves: 0 },
+    blue: { shots: 0, onTarget: 0, passes: 0, passDone: 0, tackles: 0, saves: 0, through: 0, throughDone: 0 },
+    red: { shots: 0, onTarget: 0, passes: 0, passDone: 0, tackles: 0, saves: 0, through: 0, throughDone: 0 },
     possession: { blue: 0, red: 0 }
   };
 }
@@ -323,6 +329,9 @@ function createPlayers() {
         dashDir: 0,
         diveTimer: 0,
         diveDir: 0,
+        kickTimer: 0,
+        kickDir: 0,
+        throughRun: null,
         trailClock: 0,
         goals: 0,
         shots: 0,
@@ -348,6 +357,8 @@ function resetPositions(kickoffTeam = 'blue') {
     p.stealCharge = 0;
     p.dashTimer = 0;
     p.diveTimer = 0;
+    p.kickTimer = 0;
+    p.throughRun = null;
     p.stamina = Math.min(1, p.stamina + 0.25);
   }
   // Kickoff taker: the most advanced outfield player, so every
@@ -378,6 +389,10 @@ function resetPositions(kickoffTeam = 'blue') {
   game.ball.owner = taker;
   game.ball.intended = null;
   game.ball.shotBy = null;
+  game.ball.shotOrigin = null;
+  game.ball.shotChip = false;
+  game.ball.through = false;
+  game.ball.throughTarget = null;
   game.ball.lastTouch = taker;
   game.ball.noCaptureUntil = game.elapsed + 0.2;
   game.activeId = kickoffTeam === 'blue' ? taker.id : nearestPlayer(outfield('blue'), game.ball).id;
@@ -405,6 +420,11 @@ function startMatch() {
   game.momentum = 0;
   game.minuteWarned = false;
   game.netBulge = { side: null, t: 0 };
+  game.saveBanner = 0;
+  game.saveInfo = null;
+  game.lastShotArc = null;
+  game.replay = null;
+  game.lastThrough = null;
   resetPositions('blue');
   game.mode = 'countdown';
   game.countdown = 1.05;
@@ -533,14 +553,27 @@ function supportTarget(p) {
   if (!owner) return formationTarget(p);
   if (owner.team === p.team) {
     if (p.role === 'FWD') {
+      // Diagonal through-run: sprint across the last defender into
+      // the far channel, slanting back toward goal so a through-ball
+      // can be threaded into the space ahead.
       const dir = p.team === 'blue' ? 1 : -1;
+      const farChannel = owner.y < FIELD.cy ? FIELD.y + 405 : FIELD.y + 155;
       return {
-        x: clamp(owner.x + dir * 190, FIELD.x + 40, FIELD.right - 40),
-        y: owner.y < FIELD.cy ? FIELD.y + 405 : FIELD.y + 155
+        x: clamp(owner.x + dir * 235, FIELD.x + 40, FIELD.right - 40),
+        y: clamp(lerp(farChannel, FIELD.cy, 0.32), FIELD.y + 40, FIELD.bottom - 40)
       };
     }
     if (p.role === 'MID') {
       const dir = p.team === 'blue' ? 1 : -1;
+      // When the carrier is a defender, the midfielder runs beyond
+      // diagonally to become the through-ball option; otherwise he
+      // drops in behind as the safe recycle pass.
+      if (owner.role === 'DEF') {
+        return {
+          x: clamp(owner.x + dir * 210, FIELD.x + 35, FIELD.right - 35),
+          y: clamp(owner.y + (owner.y < FIELD.cy ? 150 : -150), FIELD.y + 40, FIELD.bottom - 40)
+        };
+      }
       return {
         x: clamp(owner.x - dir * 95, FIELD.x + 35, FIELD.right - 35),
         y: clamp(owner.y + (owner.y < FIELD.cy ? 105 : -105), FIELD.y + 35, FIELD.bottom - 35)
@@ -647,7 +680,13 @@ function releaseBall(p, angle, speed, intended = null, isShot = false, chip = fa
   ball.owner = null;
   ball.intended = intended;
   ball.shotBy = isShot ? p : null;
+  ball.shotOrigin = isShot ? { x: p.x, y: p.y } : null;
+  ball.shotChip = isShot ? chip : false;
+  ball.through = false;
+  ball.throughTarget = null;
   ball.lastTouch = p;
+  p.kickTimer = isShot ? 0.38 : 0.24;
+  p.kickDir = angle;
   ball.x = p.x + Math.cos(angle) * 23;
   ball.y = p.y + Math.sin(angle) * 23;
   ball.vx = Math.cos(angle) * speed + p.vx * 0.18;
@@ -662,16 +701,123 @@ function releaseBall(p, angle, speed, intended = null, isShot = false, chip = fa
   AudioEngine.kick(isShot ? clamp(speed / 1000, 0.25, 1) : 0.35);
 }
 
-function passBall(p, aimAngle = null) {
-  if (game.ball.owner !== p || p.kickCooldown > 0) return false;
-  const receiver = choosePassReceiver(p, aimAngle);
+function passTo(p, receiver, leadTime = 0.22) {
   if (!receiver) return false;
-  const tx = receiver.x + receiver.vx * 0.22;
-  const ty = receiver.y + receiver.vy * 0.22;
+  const tx = receiver.x + receiver.vx * leadTime;
+  const ty = receiver.y + receiver.vy * leadTime;
   const angle = Math.atan2(ty - p.y, tx - p.x);
   const d = Math.hypot(tx - p.x, ty - p.y);
-  releaseBall(p, angle, clamp(d * 1.85, 350, 660), receiver, false);
+  releaseBall(p, angle, clamp(d * 1.85, 350, 680), receiver, false);
   game.stats[p.team].passes += 1;
+  return true;
+}
+
+function passBall(p, aimAngle = null) {
+  if (game.ball.owner !== p || p.kickCooldown > 0) return false;
+  return passTo(p, choosePassReceiver(p, aimAngle));
+}
+
+// Distance from a point to the segment a→b; used to judge whether a
+// passing lane is actually clear of defenders.
+function laneClearance(from, to, opponentsList) {
+  let best = Infinity;
+  const abx = to.x - from.x;
+  const aby = to.y - from.y;
+  const len2 = abx * abx + aby * aby || 1;
+  for (const opp of opponentsList) {
+    const t = clamp(((opp.x - from.x) * abx + (opp.y - from.y) * aby) / len2, 0, 1);
+    const px = from.x + abx * t;
+    const py = from.y + aby * t;
+    best = Math.min(best, Math.hypot(opp.x - px, opp.y - py));
+  }
+  return best;
+}
+
+// The space a runner should attack: ahead of his current position,
+// slanting diagonally across the defence toward the far channel.
+function throughLeadPoint(passer, runner) {
+  const dir = passer.team === 'blue' ? 1 : -1;
+  const slant = runner.y < FIELD.cy ? 84 : -84;
+  return {
+    x: clamp(runner.x + dir * 140 + runner.vx * 0.3, FIELD.x + 46, FIELD.right - 46),
+    y: clamp(runner.y + slant + runner.vy * 0.3, FIELD.y + 44, FIELD.bottom - 44)
+  };
+}
+
+// Pick the teammate whose diagonal run opens the best through-ball:
+// forward progress, space at the lead point, a clear lane, and (for
+// the human) alignment with the mouse aim.
+function throughPreview(passer, aimAngle = null) {
+  const mates = teammates(passer.team).filter(p => p.id !== passer.id && p.role !== 'GK');
+  const opps = opponents(passer.team);
+  const dir = passer.team === 'blue' ? 1 : -1;
+  let best = null;
+  for (const runner of mates) {
+    const lead = throughLeadPoint(passer, runner);
+    const progress = ((lead.x - passer.x) * dir) / FIELD.w;
+    if (progress < 0.04) continue;
+    const nearestOpp = nearestPlayer(opps, lead);
+    const openness = nearestOpp ? dist(lead, nearestOpp) : 300;
+    const lane = laneClearance(passer, lead, opps);
+    const d = dist(passer, lead);
+    let score = progress * 2.4 + clamp(openness / 170, 0, 1.4) + clamp(lane / 130, 0, 1.2) - d / 1400;
+    // A lead point in the opposing keeper's lap is a gift, not a chance.
+    const oppKeeper = opps.find(q => q.role === 'GK');
+    if (oppKeeper) {
+      const keeperDist = dist(lead, oppKeeper);
+      if (keeperDist < 115) score -= (115 - keeperDist) / 55;
+    }
+    if (aimAngle !== null) score += Math.cos(angleTo(passer, lead) - aimAngle) * 0.9;
+    if (runner.role === 'FWD') score += 0.35;
+    if (!best || score > best.score) best = { runner, lead, score, openness, lane };
+  }
+  return best;
+}
+
+// Shift+E / T: thread the ball into space ahead of the best runner,
+// who sprints diagonally to meet it in behind the defence.
+function throughBall(p, aimAngle = null) {
+  if (game.ball.owner !== p || p.kickCooldown > 0) return false;
+  const preview = throughPreview(p, aimAngle);
+  if (!preview) return passBall(p, aimAngle);
+  const { runner, lead } = preview;
+  // Aim at the meeting point on the runner's diagonal, not the far
+  // end of his run: he collects the ball in stride, ahead of the
+  // recovering keeper, instead of waiting for it in the box.
+  const meet = { x: runner.x + (lead.x - runner.x) * 0.7, y: runner.y + (lead.y - runner.y) * 0.7 };
+  const angle = Math.atan2(meet.y - p.y, meet.x - p.x);
+  const d = dist(p, meet);
+  releaseBall(p, angle, clamp(d * 1.8, 420, 720), runner, false);
+  const ball = game.ball;
+  ball.through = true;
+  ball.throughTarget = { x: lead.x, y: lead.y };
+  ball.throughUntil = game.elapsed + 1.7;
+  runner.throughRun = { x: lead.x, y: lead.y, until: game.elapsed + 1.7, fromX: runner.x, fromY: runner.y };
+  game.lastThrough = { team: p.team, runnerId: runner.id, fromX: p.x, fromY: p.y, toX: lead.x, toY: lead.y, timer: 1.25 };
+  game.stats[p.team].passes += 1;
+  game.stats[p.team].through += 1;
+  game.momentum = clamp(game.momentum + (p.team === 'blue' ? 0.14 : -0.14), -1, 1);
+  commentary(`Threaded through! ${playerLabel(runner)} is in behind the defence!`);
+  return true;
+}
+
+// Switch play: when one flank is crowded, swing the ball to the
+// far-side teammate standing in space.
+function switchPlay(p) {
+  const mates = teammates(p.team).filter(q => q.id !== p.id && q.role !== 'GK');
+  const farSide = mates.filter(q => (q.y - FIELD.cy) * (p.y - FIELD.cy) < 0 || Math.abs(q.y - p.y) > 240);
+  let best = null;
+  let bestScore = -Infinity;
+  for (const mate of farSide) {
+    const nearestOpp = nearestPlayer(opponents(p.team), mate);
+    const openness = nearestOpp ? dist(mate, nearestOpp) : 300;
+    const lane = laneClearance(p, mate, opponents(p.team));
+    const score = openness + lane * 0.7 - dist(p, mate) * 0.12;
+    if (score > bestScore) { bestScore = score; best = mate; }
+  }
+  if (!best || bestScore < 120) return false;
+  if (!passTo(p, best, 0.3)) return false;
+  commentary(`${playerLabel(p)} switches play to the open side!`);
   return true;
 }
 
@@ -753,12 +899,22 @@ function updateRedCarrier(p, dt) {
       shootBall(p, Math.atan2(cornerY - p.y, goal.x - p.x), 0.55 + rand() * 0.35);
       return;
     }
+    // Through-ball: if a runner has slipped in behind with a clear
+    // lane, thread it into the space instead of dribbling on.
+    const preview = throughPreview(p, angleTo(p, goal));
+    if (preview && preview.score > 1.75 && preview.lane > 46 && rand() < 0.5 * settings.reaction) {
+      if (throughBall(p, angleTo(p, goal))) return;
+    }
     if (pressure < 82) {
+      // Crowded flank: switch play to the far side when it is open.
+      if (rand() < 0.55 && switchPlay(p)) return;
       const receiver = choosePassReceiver(p, angleTo(p, goal));
       if (receiver && dist(receiver, nearestPlayer(outfield('blue'), receiver) || receiver) > 62) {
         passBall(p, angleTo(p, goal));
         return;
       }
+    } else if (rand() < 0.16 && switchPlay(p)) {
+      return;
     }
   }
   let tx = goal.x;
@@ -788,7 +944,26 @@ function updateAIPlayer(p, dt) {
       moveToward(p, { x: own.x + dir * 58, y: FIELD.cy }, maxSpeed * 0.72, dt, 12);
       p.face = angleLerp(p.face, angleTo(p, attackGoal(p.team)), 0.3);
       if (p.decisionTimer <= 0) {
-        passBall(p, angleTo(p, attackGoal(p.team)));
+        // Distribution picks the open side: the teammate with the
+        // most space around him and a clear lane, favouring width so
+        // the attack starts away from the press.
+        const mates = outfield(p.team);
+        let best = null;
+        let bestScore = -Infinity;
+        for (const mate of mates) {
+          const nearestOpp = nearestPlayer(opponents(p.team), mate);
+          const openness = nearestOpp ? dist(mate, nearestOpp) : 300;
+          const lane = laneClearance(p, mate, opponents(p.team));
+          const width = Math.abs(mate.y - FIELD.cy) / FIELD.h;
+          const score = openness + lane * 0.8 + width * 130 - dist(p, mate) * 0.1;
+          if (score > bestScore) { bestScore = score; best = mate; }
+        }
+        if (best) {
+          passTo(p, best, 0.28);
+          commentary(`${playerLabel(p)} distributes to the open side.`);
+        } else {
+          passBall(p, angleTo(p, attackGoal(p.team)));
+        }
         p.decisionTimer = 0.8;
       }
       return;
@@ -806,6 +981,15 @@ function updateAIPlayer(p, dt) {
     updateRedCarrier(p, dt);
     return;
   }
+
+  // Through-ball runner: sprint diagonally to meet the ball in the
+  // space it was threaded into, ahead of the recovering defence.
+  if (p.throughRun && game.elapsed < p.throughRun.until && ball.through && ball.intended && ball.intended.id === p.id) {
+    moveToward(p, { x: p.throughRun.x, y: p.throughRun.y }, maxSpeed * 1.3, dt, 9);
+    p.face = angleLerp(p.face, angleTo(p, ball), 0.2);
+    return;
+  }
+  if (p.throughRun && game.elapsed >= p.throughRun.until) p.throughRun = null;
 
   let target = formationTarget(p);
   if (p.team === 'blue') {
@@ -880,6 +1064,10 @@ function captureBall(p) {
   // opponent's shot counts as a save and an on-target attempt.
   if (ball.intended && ball.intended.id === p.id && ball.lastTouch && ball.lastTouch.team === p.team) {
     game.stats[p.team].passDone += 1;
+    if (ball.through) {
+      game.stats[p.team].throughDone += 1;
+      commentary(`${playerLabel(p)} collects the through-ball in behind!`);
+    }
   }
   if (p.role === 'GK' && ball.shotBy && ball.shotBy.team !== p.team) {
     game.stats[p.team].saves += 1;
@@ -890,6 +1078,10 @@ function captureBall(p) {
   ball.owner = p;
   ball.intended = null;
   ball.shotBy = null;
+  ball.shotOrigin = null;
+  ball.through = false;
+  ball.throughTarget = null;
+  p.throughRun = null;
   ball.lastTouch = p;
   ball.z = 0;
   ball.vz = 0;
@@ -919,7 +1111,21 @@ function deflectByKeeper(p) {
     game.stats[p.team].saves += 1;
     game.stats[ball.shotBy.team].onTarget += 1;
     p.saves += 1;
+    // Freeze the drama: keep the shot arc and raise the big SAVED
+    // banner so the fingertips moment reads at a glance.
+    game.lastShotArc = {
+      fromX: ball.shotOrigin ? ball.shotOrigin.x : ball.x + 260,
+      fromY: ball.shotOrigin ? ball.shotOrigin.y : ball.y,
+      contactX: ball.x,
+      contactY: ball.y,
+      keeperId: p.id,
+      shooterId: ball.shotBy.id,
+      timer: 1.6
+    };
+    game.saveBanner = 1.6;
+    game.saveInfo = { keeperId: p.id, shooterId: ball.shotBy.id };
     ball.shotBy = null;
+    ball.shotOrigin = null;
     showMessage('SAVED!', 1.0);
     commentary(`What a save by ${playerLabel(p)}! Fingertips turn it away!`);
   }
@@ -974,7 +1180,13 @@ function updateBall(dt) {
   for (const t of ball.trail) t.life -= dt;
   ball.trail = ball.trail.filter(t => t.life > 0);
   // A shot that dies without reaching the goal was off target.
-  if (ball.shotBy && speedNow < 45 && ball.z === 0) ball.shotBy = null;
+  if (ball.shotBy && speedNow < 45 && ball.z === 0) { ball.shotBy = null; ball.shotOrigin = null; }
+  // A through-ball that runs out of steam releases its runner.
+  if (ball.through && (game.elapsed > ball.throughUntil || speedNow < 40)) {
+    if (ball.intended) ball.intended.throughRun = null;
+    ball.through = false;
+    ball.throughTarget = null;
+  }
 
   // Goal posts.
   const posts = [
@@ -1077,6 +1289,19 @@ function onGoal(team) {
   game.lastScorerPlayer = scorer && scorer.team === team ? scorer : null;
   if (game.lastScorerPlayer) game.lastScorerPlayer.goals += 1;
   if (game.ball.shotBy && game.ball.shotBy.team === team) game.stats[team].onTarget += 1;
+  // Instant replay record: where the shot was struck, where it
+  // crossed the line, and who scored — drawn during the celebration.
+  game.replay = {
+    team,
+    scorerLabel: scorer && scorer.team === team ? playerLabel(scorer) : (team === 'blue' ? 'Blue' : 'Red'),
+    scorerId: scorer && scorer.team === team ? scorer.id : null,
+    fromX: game.ball.shotOrigin ? game.ball.shotOrigin.x : (scorer ? scorer.x : FIELD.cx),
+    fromY: game.ball.shotOrigin ? game.ball.shotOrigin.y : (scorer ? scorer.y : FIELD.cy),
+    toX: game.ball.x,
+    toY: game.ball.y,
+    chip: game.ball.shotChip,
+    scoreLine: `${game.score.blue}–${game.score.red}`
+  };
   game.mode = 'goal';
   game.goalTimer = 2.35;
   game.ball.owner = null;
@@ -1141,6 +1366,9 @@ function update(dt) {
   game.switchCooldown = Math.max(0, game.switchCooldown - dt);
   if (game.messageTimer > 0) game.messageTimer -= dt;
   if (game.tickerTimer > 0) game.tickerTimer -= dt;
+  if (game.saveBanner > 0) game.saveBanner -= dt;
+  if (game.lastShotArc && game.lastShotArc.timer > 0) game.lastShotArc.timer -= dt;
+  if (game.lastThrough && game.lastThrough.timer > 0) game.lastThrough.timer -= dt;
   if (game.netBulge.t > 0) game.netBulge.t = Math.max(0, game.netBulge.t - dt * 1.4);
   game.momentum *= Math.exp(-0.08 * dt);
   updateParticles(dt);
@@ -1153,6 +1381,7 @@ function update(dt) {
     p.dashTimer = Math.max(0, p.dashTimer - dt);
     p.dashCooldown = Math.max(0, p.dashCooldown - dt);
     p.diveTimer = Math.max(0, p.diveTimer - dt);
+    p.kickTimer = Math.max(0, p.kickTimer - dt);
     if (p.id !== game.activeId) p.stamina = Math.min(1, p.stamina + STAMINA.regen * 0.7 * dt);
   }
 
@@ -1226,25 +1455,41 @@ function drawRoundedRect(x, y, w, h, r, fill, stroke = null, lineWidth = 1) {
 // glow, and ad boards along the touchlines. Everything is drawn from
 // precomputed arrays, so a frozen frame is byte-stable.
 function drawStadium() {
-  // Floodlight glow in the four corners.
+  // Floodlight glow and light beams in the four corners.
   for (const [fx, fy] of [[26, 30], [W - 26, 30], [26, H - 26], [W - 26, H - 26]]) {
     const glow = ctx.createRadialGradient(fx, fy, 4, fx, fy, 190);
     glow.addColorStop(0, 'rgba(255,250,210,0.30)');
     glow.addColorStop(1, 'rgba(255,250,210,0)');
     ctx.fillStyle = glow;
     ctx.fillRect(fx - 190, fy - 190, 380, 380);
+    // Beam cone sweeping toward the nearest goalmouth.
+    const beamX = fx < W / 2 ? FIELD.x + 130 : FIELD.right - 130;
+    const beam = ctx.createLinearGradient(fx, fy, beamX, FIELD.cy);
+    beam.addColorStop(0, 'rgba(255,250,205,0.13)');
+    beam.addColorStop(1, 'rgba(255,250,205,0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(beamX - 70, FIELD.cy - 150);
+    ctx.lineTo(beamX + 70, FIELD.cy + 150);
+    ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#fff7cc';
     ctx.beginPath(); ctx.arc(fx, fy, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath(); ctx.arc(fx - 6, fy, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(fx + 6, fy, 2, 0, Math.PI * 2); ctx.fill();
   }
-  // Crowd ends. The home end bounces harder after a blue goal.
-  const bounce = game.mode === 'goal' && game.lastScorer === 'blue' ? 2.2 : 0.7;
+  // Crowd ends. The ends bounce harder after a goal or a big save.
+  const bounce = (game.mode === 'goal' && game.lastScorer === 'blue') || game.saveBanner > 0 ? 2.4 : 0.7;
   for (const fan of crowd) {
     const y = fan.y + Math.sin(game.elapsed * 3.1 + fan.bob) * bounce * 0.4;
     ctx.fillStyle = fan.color;
     ctx.beginPath(); ctx.arc(fan.x, y, fan.r, 0, Math.PI * 2); ctx.fill();
   }
   // Ad boards under the bottom touchline.
-  const boards = ['TURBO TURF', 'CUP RUN', 'FIVE-A-SIDE', 'SKILL DASH', 'CHIP SHOT', 'TOP BINS'];
+  const boards = game.cup.active && game.cup.round >= 2
+    ? ['TURBO TURF', 'CUP FINAL', 'THROUGH-BALL', 'SKILL DASH', 'CHIP SHOT', 'TOP BINS']
+    : ['TURBO TURF', 'CUP RUN', 'THROUGH-BALL', 'SKILL DASH', 'CHIP SHOT', 'TOP BINS'];
   const bw = FIELD.w / boards.length;
   boards.forEach((text, i) => {
     const x = FIELD.x + i * bw;
@@ -1356,32 +1601,81 @@ function drawPlayer(p) {
     ctx.beginPath(); ctx.arc(p.x, p.y, PLAYER_R + 9, 0, Math.PI * 2); ctx.stroke();
   }
 
-  // Goalkeeper dive pose: body stretched along the dive, gloves at
-  // full reach, legs trailing behind.
+  // Goalkeeper dive pose: body at full stretch along the dive,
+  // gloves reaching for the ball, legs trailing, motion arcs behind.
   if (p.role === 'GK' && p.diveTimer > 0) {
     const stretch = clamp(p.diveTimer / 0.5, 0, 1);
-    const gx = p.x + Math.cos(p.diveDir) * (20 + stretch * 14);
-    const gy = p.y + Math.sin(p.diveDir) * (20 + stretch * 14);
-    ctx.strokeStyle = jersey;
-    ctx.lineWidth = 13;
+    const reach = 22 + stretch * 20;
+    const gx = p.x + Math.cos(p.diveDir) * reach;
+    const gy = p.y + Math.sin(p.diveDir) * reach;
+    // Stretched ground shadow sells the airborne lunge.
+    ctx.fillStyle = 'rgba(0,0,0,0.30)';
+    ctx.beginPath();
+    ctx.ellipse(p.x + Math.cos(p.diveDir) * 10, p.y + Math.sin(p.diveDir) * 10 + 12, 30, 7, p.diveDir, 0, Math.PI * 2);
+    ctx.fill();
+    // Motion arcs trailing the dive.
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 2.5;
+    for (const back of [16, 27]) {
+      ctx.beginPath();
+      ctx.arc(p.x - Math.cos(p.diveDir) * back, p.y - Math.sin(p.diveDir) * back, 13, p.diveDir + 2.2, p.diveDir + 4.1);
+      ctx.stroke();
+    }
+    // Trailing legs.
+    ctx.strokeStyle = shorts;
+    ctx.lineWidth = 6;
     ctx.lineCap = 'round';
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(p.x - Math.cos(p.diveDir) * 10, p.y - Math.sin(p.diveDir) * 10);
+      ctx.lineTo(p.x - Math.cos(p.diveDir) * 24 + Math.cos(p.diveDir + Math.PI / 2) * 6 * side,
+        p.y - Math.sin(p.diveDir) * 24 + Math.sin(p.diveDir + Math.PI / 2) * 6 * side);
+      ctx.stroke();
+    }
+    // Stretched torso and arms.
+    ctx.strokeStyle = jersey;
+    ctx.lineWidth = 15;
     ctx.beginPath();
     ctx.moveTo(p.x - Math.cos(p.diveDir) * 12, p.y - Math.sin(p.diveDir) * 12);
     ctx.lineTo(gx, gy);
     ctx.stroke();
+    ctx.strokeStyle = trim;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(gx, gy);
+    ctx.stroke();
     ctx.lineCap = 'butt';
+    // Gloves at full reach, fingertips spread.
     ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = 'rgba(10,20,30,0.5)';
+    ctx.strokeStyle = 'rgba(10,20,30,0.55)';
     ctx.lineWidth = 1.5;
     for (const side of [-1, 1]) {
-      const px = gx + Math.cos(p.diveDir + Math.PI / 2) * 6 * side;
-      const py = gy + Math.sin(p.diveDir + Math.PI / 2) * 6 * side;
-      ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      const px = gx + Math.cos(p.diveDir + Math.PI / 2) * 6.5 * side;
+      const py = gy + Math.sin(p.diveDir + Math.PI / 2) * 6.5 * side;
+      ctx.beginPath(); ctx.arc(px, py, 5.6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
     ctx.fillStyle = '#f2c49b';
-    ctx.beginPath(); ctx.arc(p.x + Math.cos(p.diveDir) * 8, p.y + Math.sin(p.diveDir) * 8, 5.2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x + Math.cos(p.diveDir) * 9, p.y + Math.sin(p.diveDir) * 9, 5.4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#2b1d12';
+    ctx.beginPath(); ctx.arc(p.x + Math.cos(p.diveDir) * 9, p.y + Math.sin(p.diveDir) * 9, 5.4, p.diveDir + Math.PI * 0.6, p.diveDir + Math.PI * 1.4); ctx.fill();
     drawPlayerLabels(p, isActive);
     return;
+  }
+
+  // Striking pose: the shooting leg follows through for a beat after
+  // a shot or pass leaves the boot.
+  if (p.kickTimer > 0) {
+    const swing = clamp(p.kickTimer / 0.38, 0, 1);
+    const kx = p.x + Math.cos(p.kickDir) * (16 + swing * 12);
+    const ky = p.y + Math.sin(p.kickDir) * (16 + swing * 12);
+    ctx.strokeStyle = '#17202a';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(kx, ky); ctx.stroke();
+    ctx.lineCap = 'butt';
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(kx, ky, 3.4, 0, Math.PI * 2); ctx.fill();
   }
 
   const perp = p.face + Math.PI / 2;
@@ -1459,12 +1753,143 @@ function drawPlayerLabels(p, isActive) {
   }
 }
 
+// Curved shot trajectory: the arc a struck shot travels, drawn from
+// the boot through the ball to its goalmouth target. After a save
+// the arc persists briefly so the fingertips moment stays legible.
+function drawShotArc() {
+  const ball = game.ball;
+  let from = null;
+  let contact = null;
+  let live = false;
+  if (ball.shotBy && !ball.owner && ball.shotOrigin) {
+    from = ball.shotOrigin;
+    contact = { x: ball.x, y: ball.y - ball.z * 0.32 };
+    live = true;
+  } else if (game.lastShotArc && game.lastShotArc.timer > 0) {
+    from = { x: game.lastShotArc.fromX, y: game.lastShotArc.fromY };
+    contact = { x: game.lastShotArc.contactX, y: game.lastShotArc.contactY };
+  }
+  if (!from || !contact) return;
+  const goalSide = contact.x < from.x ? FIELD.x : FIELD.right;
+  const targetY = clamp(contact.y + (live ? ball.vy * Math.abs((goalSide - ball.x) / (ball.vx || 1)) : 0), GOAL.top + 8, GOAL.bottom - 8);
+  const midX = (from.x + contact.x) / 2;
+  const midY = (from.y + contact.y) / 2 - 26;
+  // Travelled arc, bright.
+  ctx.strokeStyle = 'rgba(255,216,77,0.85)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([10, 6]);
+  ctx.beginPath();
+  ctx.moveTo(from.x, from.y);
+  ctx.quadraticCurveTo(midX, midY, contact.x, contact.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Projected remainder to the goalmouth, fainter, with a target ring.
+  ctx.strokeStyle = 'rgba(255,216,77,0.38)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([4, 7]);
+  ctx.beginPath();
+  ctx.moveTo(contact.x, contact.y);
+  ctx.quadraticCurveTo((contact.x + goalSide) / 2, (contact.y + targetY) / 2 - 8, goalSide, targetY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = 'rgba(255,90,90,0.9)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(goalSide, targetY, 10, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(goalSide, targetY, 3, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,90,90,0.9)'; ctx.fill();
+  // Boot marker where the shot was struck.
+  ctx.fillStyle = 'rgba(255,216,77,0.95)';
+  ctx.beginPath(); ctx.arc(from.x, from.y, 4, 0, Math.PI * 2); ctx.fill();
+  // Contact starburst at the keeper's fingertips.
+  if (!live || game.saveBanner > 0) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = 2.5;
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4 + 0.4;
+      ctx.beginPath();
+      ctx.moveTo(contact.x + Math.cos(a) * 13, contact.y + Math.sin(a) * 13);
+      ctx.lineTo(contact.x + Math.cos(a) * 26, contact.y + Math.sin(a) * 26);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,216,77,0.9)';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(contact.x, contact.y, 17, 0, Math.PI * 2); ctx.stroke();
+  }
+}
+
+// Through-ball paths: the lane the ball will travel and the diagonal
+// run arrow of the runner attacking the space. Shown live while the
+// ball is in flight and as a preview while blue holds possession.
+function drawThroughPaths() {
+  const ball = game.ball;
+  const drawLane = (fromX, fromY, toX, toY, alpha, label) => {
+    ctx.strokeStyle = `rgba(64,224,255,${alpha})`;
+    ctx.lineWidth = 3;
+    ctx.setLineDash([12, 7]);
+    ctx.beginPath();
+    ctx.moveTo(fromX, fromY);
+    ctx.quadraticCurveTo((fromX + toX) / 2, (fromY + toY) / 2 - 14, toX, toY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = `rgba(64,224,255,${Math.min(1, alpha + 0.25)})`;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(toX, toY, 13, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(toX, toY, 4, 0, Math.PI * 2); ctx.fillStyle = `rgba(64,224,255,${alpha})`; ctx.fill();
+    if (label) {
+      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const w = ctx.measureText(label).width + 16;
+      drawRoundedRect(toX - w / 2, toY - 32, w, 17, 8, 'rgba(4,40,54,0.85)');
+      ctx.fillStyle = '#a5f3fc';
+      ctx.fillText(label, toX, toY - 23);
+    }
+  };
+  const drawRunArrow = (runner, toX, toY, alpha) => {
+    if (!runner) return;
+    const angle = Math.atan2(toY - runner.y, toX - runner.x);
+    ctx.strokeStyle = `rgba(255,216,77,${alpha})`;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(runner.x + Math.cos(angle) * 20, runner.y + Math.sin(angle) * 20);
+    ctx.lineTo(toX - Math.cos(angle) * 16, toY - Math.sin(angle) * 16);
+    ctx.stroke();
+    ctx.fillStyle = `rgba(255,216,77,${alpha})`;
+    ctx.beginPath();
+    ctx.moveTo(toX - Math.cos(angle) * 8, toY - Math.sin(angle) * 8);
+    ctx.lineTo(toX - Math.cos(angle - 0.45) * 20, toY - Math.sin(angle - 0.45) * 20);
+    ctx.lineTo(toX - Math.cos(angle + 0.45) * 20, toY - Math.sin(angle + 0.45) * 20);
+    ctx.closePath(); ctx.fill();
+  };
+  if (ball.through && ball.throughTarget && game.lastThrough) {
+    drawLane(game.lastThrough.fromX, game.lastThrough.fromY, ball.throughTarget.x, ball.throughTarget.y, 0.9, 'THROUGH-BALL');
+    drawRunArrow(playerById(game.lastThrough.runnerId), ball.throughTarget.x, ball.throughTarget.y, 0.95);
+    return;
+  }
+  if (game.lastThrough && game.lastThrough.timer > 0) {
+    const a = clamp(game.lastThrough.timer / 1.25, 0, 1) * 0.75;
+    drawLane(game.lastThrough.fromX, game.lastThrough.fromY, game.lastThrough.toX, game.lastThrough.toY, a, null);
+    drawRunArrow(playerById(game.lastThrough.runnerId), game.lastThrough.toX, game.lastThrough.toY, a);
+    return;
+  }
+  // Preview while blue holds the ball: the Shift+E option, live.
+  const owner = ball.owner;
+  if (owner && owner.team === 'blue' && game.mode === 'playing') {
+    const preview = throughPreview(owner, angleTo(owner, input.pointer));
+    if (preview) {
+      drawLane(ball.x, ball.y, preview.lead.x, preview.lead.y, 0.55, 'SHIFT+E THROUGH');
+      drawRunArrow(preview.runner, preview.lead.x, preview.lead.y, 0.8);
+    }
+  }
+}
+
 function drawBall() {
   const b = game.ball;
-  // Motion trail: fading ghosts behind a fast ball.
+  // Motion trail: fading ghosts behind a fast ball, brighter and
+  // longer on a struck shot so the strike reads in a still frame.
+  const trailBoost = b.shotBy || game.saveBanner > 0 ? 1.5 : 1;
   for (const t of b.trail) {
-    const a = clamp(t.life / 0.22, 0, 1) * 0.4;
-    ctx.fillStyle = `rgba(255,255,255,${a})`;
+    const a = clamp(t.life / 0.22, 0, 1) * 0.4 * trailBoost;
+    ctx.fillStyle = `rgba(255,255,255,${clamp(a, 0, 0.75)})`;
     ctx.beginPath(); ctx.arc(t.x, t.y - t.z * 0.32, BALL_R * (0.55 + a), 0, Math.PI * 2); ctx.fill();
   }
   // Ground shadow stays on the turf; the ball rises above it on chips.
@@ -1644,7 +2069,7 @@ function drawHUD() {
   ctx.textAlign = 'left';
   ctx.fillText(`${100 - Math.round(blueShare * 100)}%`, barX + barW + 8, 76);
 
-  if (game.messageTimer > 0 && game.message) {
+  if (game.messageTimer > 0 && game.message && game.saveBanner <= 0) {
     ctx.font = '800 18px system-ui, sans-serif';
     ctx.textAlign = 'center';
     const w = ctx.measureText(game.message).width + 34;
@@ -1665,7 +2090,7 @@ function drawHUD() {
     ctx.fillStyle = 'rgba(255,255,255,0.78)';
     ctx.font = '600 13px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('WASD move · Mouse aim · Hold Click shoot (full charge = chip) · E pass · F dash · Q switch · Shift sprint · P pause', 640, 698);
+    ctx.fillText('WASD move · Mouse aim · Click shoot (full = chip) · E pass · Shift+E through-ball · F dash · Q switch · P pause', 640, 698);
   }
 }
 
@@ -1695,7 +2120,7 @@ function drawMenu() {
   ctx.fillText('Five-a-side arcade football. Beat the red AI before the clock runs out.', 640, 252);
   ctx.font = '700 15px system-ui, sans-serif';
   ctx.fillText('Move: WASD / Arrows   ·   Aim: Mouse   ·   Shoot: Hold Click / Space (full = chip)', 640, 284);
-  ctx.fillText('Pass: E / Right-click   ·   Dash: F   ·   Switch: Q   ·   Sprint: Shift   ·   Tackle: Click', 640, 308);
+  ctx.fillText('Pass: E   ·   Through-ball: Shift+E / T   ·   Dash: F   ·   Switch: Q   ·   Sprint: Shift', 640, 308);
   ctx.font = '800 13px system-ui, sans-serif';
   ctx.fillStyle = 'rgba(255,255,255,0.6)';
   ctx.fillText('DIFFICULTY', 640, 366);
@@ -1727,6 +2152,120 @@ function drawCenterBanner(title, subtitle, color = '#ffd84d') {
   ctx.fillStyle = '#ffffff';
   ctx.font = '800 24px system-ui, sans-serif';
   ctx.fillText(subtitle, 640, 392);
+}
+
+// The hero save banner: a full-width SAVED! strip with the keeper's
+// name and the match context, popping in over the fingertips moment.
+function drawSaveBanner() {
+  if (game.saveBanner <= 0) return;
+  const keeper = game.saveInfo ? playerById(game.saveInfo.keeperId) : null;
+  const pop = 1 + clamp(game.saveBanner - 1.3, 0, 0.3) * 0.5;
+  const w = 560 * pop;
+  const x = 640 - w / 2;
+  const y = 104;
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.45)';
+  ctx.shadowBlur = 18;
+  ctx.shadowOffsetY = 4;
+  drawRoundedRect(x, y, w, 92, 20, 'rgba(5,18,28,0.9)', '#ffd84d', 3);
+  ctx.restore();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `900 ${Math.round(58 * pop)}px system-ui, sans-serif`;
+  ctx.strokeStyle = 'rgba(10,20,30,0.85)';
+  ctx.lineWidth = 7;
+  ctx.strokeText('SAVED!', 640, y + 36);
+  ctx.fillStyle = '#ffd84d';
+  ctx.fillText('SAVED!', 640, y + 36);
+  ctx.font = '800 17px system-ui, sans-serif';
+  ctx.fillStyle = '#ffffff';
+  const context = game.cup.active && game.cup.round >= 2 ? 'Cup Final' : 'Full stretch';
+  ctx.fillText(keeper ? `${playerLabel(keeper)} at full stretch · ${context} · ${game.score.blue}–${game.score.red}` : `Full stretch · ${game.score.blue}–${game.score.red}`, 640, y + 72);
+}
+
+// Instant replay overlay during a goal celebration: a broadcast
+// panel with a mini-pitch, the shot trajectory, and the scorer,
+// plus the trajectory drawn on the main pitch.
+function drawReplay() {
+  const replay = game.replay;
+  if (!replay || game.mode !== 'goal') return;
+  // Main-pitch trajectory from boot to net.
+  ctx.strokeStyle = 'rgba(255,216,77,0.85)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([10, 6]);
+  ctx.beginPath();
+  ctx.moveTo(replay.fromX, replay.fromY);
+  ctx.quadraticCurveTo((replay.fromX + replay.toX) / 2, (replay.fromY + replay.toY) / 2 - 30, replay.toX, replay.toY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = 'rgba(255,216,77,0.95)';
+  ctx.beginPath(); ctx.arc(replay.fromX, replay.fromY, 4.5, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(replay.toX, replay.toY, 11, 0, Math.PI * 2); ctx.stroke();
+
+  // Broadcast panel on the side away from the goalmouth action.
+  const panelW = 316;
+  const panelH = 168;
+  const px = replay.team === 'blue' ? 22 : W - panelW - 22;
+  const py = 486;
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.5)';
+  ctx.shadowBlur = 16;
+  ctx.shadowOffsetY = 4;
+  drawRoundedRect(px, py, panelW, panelH, 16, 'rgba(5,18,28,0.92)', 'rgba(255,255,255,0.28)', 2);
+  ctx.restore();
+  // REPLAY tag.
+  drawRoundedRect(px + 12, py + 10, 86, 24, 7, '#e11d48');
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 14px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('● REPLAY', px + 55, py + 23);
+  ctx.textAlign = 'right';
+  ctx.font = '800 15px system-ui, sans-serif';
+  ctx.fillStyle = '#ffd84d';
+  ctx.fillText(replay.scoreLine, px + panelW - 14, py + 23);
+  // Mini pitch.
+  const mx = px + 16;
+  const my = py + 44;
+  const mw = panelW - 32;
+  const mh = 74;
+  ctx.fillStyle = '#1d6b34';
+  ctx.fillRect(mx, my, mw, mh);
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(mx, my, mw, mh);
+  ctx.beginPath(); ctx.moveTo(mx + mw / 2, my); ctx.lineTo(mx + mw / 2, my + mh); ctx.stroke();
+  ctx.beginPath(); ctx.arc(mx + mw / 2, my + mh / 2, 12, 0, Math.PI * 2); ctx.stroke();
+  const toMini = (x, y) => ({
+    x: mx + clamp((x - FIELD.x) / FIELD.w, 0, 1) * mw,
+    y: my + clamp((y - FIELD.y) / FIELD.h, 0, 1) * mh
+  });
+  const mFrom = toMini(replay.fromX, replay.fromY);
+  const mTo = toMini(replay.toX, replay.toY);
+  ctx.strokeStyle = '#ffd84d';
+  ctx.lineWidth = 2.5;
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath();
+  ctx.moveTo(mFrom.x, mFrom.y);
+  ctx.quadraticCurveTo((mFrom.x + mTo.x) / 2, (mFrom.y + mTo.y) / 2 - 10, mTo.x, mTo.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = replay.team === 'blue' ? '#4da3ff' : '#ff7b7b';
+  ctx.beginPath(); ctx.arc(mFrom.x, mFrom.y, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(mTo.x, mTo.y, 3.4, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#ffd84d';
+  ctx.beginPath(); ctx.arc(mTo.x, mTo.y, 7, 0, Math.PI * 2); ctx.stroke();
+  // Scorer line.
+  ctx.textAlign = 'left';
+  ctx.font = '800 16px system-ui, sans-serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(`${replay.scorerLabel} scores${replay.chip ? ' · chip shot' : ''}`, px + 14, py + 136);
+  ctx.font = '600 12px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.65)';
+  ctx.fillText('Shot trajectory · boot to net', px + 14, py + 154);
 }
 
 function drawTrophy(cx, cy, scale = 1) {
@@ -1777,6 +2316,7 @@ function drawFulltime() {
     ['On target', game.stats.blue.onTarget, game.stats.red.onTarget],
     ['Passes', `${game.stats.blue.passDone}/${game.stats.blue.passes}`, `${game.stats.red.passDone}/${game.stats.red.passes}`],
     ['Pass accuracy', `${passAcc('blue')}%`, `${passAcc('red')}%`],
+    ['Through balls', `${game.stats.blue.throughDone}/${game.stats.blue.through}`, `${game.stats.red.throughDone}/${game.stats.red.through}`],
     ['Tackles won', game.stats.blue.tackles, game.stats.red.tackles],
     ['Saves', game.stats.blue.saves, game.stats.red.saves],
     ['Possession', `${bluePossession}%`, `${100 - bluePossession}%`]
@@ -1791,7 +2331,7 @@ function drawFulltime() {
   ctx.fillText('RED', 760, ry);
   ry += 8;
   for (const [label, blue, red] of rows) {
-    ry += 25;
+    ry += 23;
     ctx.font = '700 16px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.92)';
     ctx.textAlign = 'right';
@@ -1845,6 +2385,8 @@ function render() {
     ctx.translate((rand() - 0.5) * game.shake, (rand() - 0.5) * game.shake);
   }
   drawField();
+  drawShotArc();
+  drawThroughPaths();
   drawAim();
   const sorted = game.players.slice().sort((a, b) => a.y - b.y);
   for (const p of sorted) drawPlayer(p);
@@ -1852,6 +2394,7 @@ function render() {
   drawParticles();
   ctx.restore();
   drawHUD();
+  drawSaveBanner();
   if (game.mode === 'menu') drawMenu();
   if (game.mode === 'countdown') drawCenterBanner(String(Math.max(1, Math.ceil(game.countdown))), game.kickoffTeam === 'blue' ? 'Blue kickoff' : 'Red kickoff');
   if (game.mode === 'goal') {
@@ -1865,6 +2408,7 @@ function render() {
     drawCenterBanner('GOAL!', game.lastScorerPlayer
       ? `${playerLabel(game.lastScorerPlayer)} scores · ${game.score.blue}–${game.score.red}`
       : `${game.lastScorer === 'blue' ? 'Blue' : 'Red'} scores · ${game.score.blue}–${game.score.red}`, game.lastScorer === 'blue' ? '#4da3ff' : '#ff7b7b');
+    drawReplay();
   }
   if (game.mode === 'paused') drawCenterBanner('PAUSED', 'Press P to resume');
   if (game.mode === 'fulltime') drawFulltime();
@@ -1930,7 +2474,10 @@ canvas.addEventListener('pointerdown', event => {
   }
   if (event.button === 2) {
     const active = activePlayer();
-    if (active) passBall(active, angleTo(active, point));
+    if (active) {
+      if (event.shiftKey) throughBall(active, angleTo(active, point));
+      else passBall(active, angleTo(active, point));
+    }
     return;
   }
   if (event.button === 0) beginChargeOrTackle();
@@ -1965,7 +2512,15 @@ window.addEventListener('keydown', event => {
   if (key === 'f' && game.mode === 'playing' && !event.repeat) { tryDash(activePlayer()); return; }
   if (key === 'e' && game.mode === 'playing') {
     const active = activePlayer();
-    if (active) passBall(active, angleTo(active, input.pointer));
+    if (active) {
+      if (event.shiftKey) throughBall(active, angleTo(active, input.pointer));
+      else passBall(active, angleTo(active, input.pointer));
+    }
+    return;
+  }
+  if (key === 't' && game.mode === 'playing') {
+    const active = activePlayer();
+    if (active) throughBall(active, angleTo(active, input.pointer));
     return;
   }
   if (key === ' ' && !event.repeat) beginChargeOrTackle();
@@ -2002,6 +2557,11 @@ function setupScenario(name) {
   game.momentum = 0;
   game.netBulge = { side: null, t: 0 };
   game.lastScorerPlayer = null;
+  game.saveBanner = 0;
+  game.saveInfo = null;
+  game.lastShotArc = null;
+  game.replay = null;
+  game.lastThrough = null;
   game.cup = { active: false, round: 0, state: 'in', lastResult: null };
   game.formationKey = 'balanced';
   createPlayers();
@@ -2011,92 +2571,129 @@ function setupScenario(name) {
     game.timeLeft = 120;
     input.pointer = { x: FIELD.right, y: FIELD.cy, down: false };
   } else if (name === 'save') {
-    // Red's striker has just rifled one toward the top corner; the
-    // blue keeper is at full stretch, fingertips on the ball.
+    // Cup Final, twelve seconds left, Blue protecting a 2–1 lead:
+    // Red's striker rifles one toward the top corner and the blue
+    // keeper is at full stretch, fingertips on the ball. The freeze
+    // catches the peak: shot arc, ball trail, starburst contact,
+    // and the big SAVED banner over a bouncing home end.
     game.mode = 'playing';
-    game.score = { blue: 1, red: 1 };
-    game.timeLeft = 37;
-    game.stats.blue = { shots: 4, onTarget: 2, passes: 14, passDone: 11, tackles: 5, saves: 2 };
-    game.stats.red = { shots: 6, onTarget: 3, passes: 12, passDone: 9, tackles: 4, saves: 1 };
-    game.stats.possession = { blue: 41, red: 42 };
-    game.momentum = -0.35;
-    placePlayer('red-4', 420, 300, Math.PI + 0.35);
-    placePlayer('red-3', 560, 470, Math.PI);
-    placePlayer('red-1', 820, 300, Math.PI);
-    placePlayer('red-2', 840, 500, Math.PI);
+    game.cup = { active: true, round: 2, state: 'in', lastResult: null };
+    game.difficulty = 'hard';
+    game.score = { blue: 2, red: 1 };
+    game.timeLeft = 12;
+    game.stats.blue = { shots: 7, onTarget: 4, passes: 22, passDone: 17, tackles: 6, saves: 3, through: 3, throughDone: 2 };
+    game.stats.red = { shots: 9, onTarget: 5, passes: 20, passDone: 14, tackles: 5, saves: 2, through: 2, throughDone: 1 };
+    game.stats.possession = { blue: 52, red: 56 };
+    game.momentum = -0.55;
+    placePlayer('red-4', 428, 306, Math.PI + 0.32);
+    placePlayer('red-3', 566, 478, Math.PI);
+    placePlayer('red-1', 828, 296, Math.PI);
+    placePlayer('red-2', 848, 504, Math.PI);
     placePlayer('red-0', 1180, 392, Math.PI);
-    placePlayer('blue-0', 128, 348, -0.5);
-    placePlayer('blue-1', 210, 300, Math.PI + 0.4);
-    placePlayer('blue-2', 230, 470, Math.PI - 0.2);
-    placePlayer('blue-3', 470, 410, Math.PI);
-    placePlayer('blue-4', 640, 250, Math.PI + 0.2);
+    placePlayer('blue-0', 142, 340, -0.5);
+    placePlayer('blue-1', 266, 296, Math.PI + 0.4);
+    placePlayer('blue-2', 252, 482, Math.PI - 0.2);
+    placePlayer('blue-3', 478, 416, Math.PI);
+    placePlayer('blue-4', 652, 244, Math.PI + 0.2);
     const keeper = playerById('blue-0');
-    keeper.diveTimer = 0.38;
+    keeper.diveTimer = 0.5;
     keeper.diveDir = -0.5;
-    keeper.saves = 2;
+    keeper.saves = 3;
     const shooter = playerById('red-4');
-    shooter.shots = 3;
+    shooter.shots = 4;
+    shooter.kickTimer = 0.3;
+    shooter.kickDir = Math.PI + 0.32;
+    // Ball exactly at the keeper's fingertips: glove reach at full
+    // stretch is 42px along the dive direction.
     game.ball.owner = null;
     game.ball.shotBy = shooter;
+    game.ball.shotOrigin = { x: 428, y: 306 };
+    game.ball.shotChip = false;
     game.ball.lastTouch = shooter;
-    game.ball.x = 176;
-    game.ball.y = 322;
-    game.ball.vx = -560;
-    game.ball.vy = -95;
-    game.ball.z = 34;
-    game.ball.vz = 40;
+    game.ball.x = 142 + Math.cos(-0.5) * 44;
+    game.ball.y = 340 + Math.sin(-0.5) * 44;
+    game.ball.vx = -580;
+    game.ball.vy = -88;
+    game.ball.z = 20;
+    game.ball.vz = 30;
     game.ball.noCaptureUntil = 0;
     game.ball.trail = [];
-    for (let i = 9; i >= 1; i--) {
-      game.ball.trail.push({ x: 176 + i * 26, y: 322 + i * 4.4, z: 34 - i * 2.4, life: 0.22 - i * 0.018 });
+    for (let i = 12; i >= 1; i--) {
+      game.ball.trail.push({
+        x: game.ball.x + i * 23,
+        y: game.ball.y + i * 3.4 - Math.sin((i / 12) * Math.PI) * 10,
+        z: 20 - i * 1.4,
+        life: 0.22 - i * 0.014
+      });
     }
+    game.lastShotArc = {
+      fromX: 428, fromY: 306,
+      contactX: game.ball.x, contactY: game.ball.y - game.ball.z * 0.32,
+      keeperId: 'blue-0', shooterId: 'red-4', timer: 1.6
+    };
+    game.saveBanner = 1.45;
+    game.saveInfo = { keeperId: 'blue-0', shooterId: 'red-4' };
     game.activeId = 'blue-1';
     showMessage('SAVED!', 1.4);
-    commentary('What a save by Blue #1! Fingertips turn it away!');
-    input.pointer = { x: 176, y: 322, down: false };
+    commentary('What a save by Blue #1! Fingertips turn it away in the Cup Final!');
+    input.pointer = { x: game.ball.x, y: game.ball.y, down: false };
   } else if (name === 'attack') {
-    // Blue #9 winds up a full-power strike with a support runner
-    // overlapping and the pass lane open.
+    // Cup Final, level at 2–2: Blue #8 holds the ball while #9
+    // spins diagonally in behind the red defence. The cyan
+    // through-ball lane and the gold run arrow show the Shift+E
+    // option live, with the red keeper set and defenders split.
     game.mode = 'playing';
+    game.cup = { active: true, round: 2, state: 'in', lastResult: null };
+    game.difficulty = 'hard';
     game.score = { blue: 2, red: 2 };
-    game.timeLeft = 54;
-    game.stats.blue = { shots: 6, onTarget: 3, passes: 18, passDone: 14, tackles: 5, saves: 2 };
-    game.stats.red = { shots: 5, onTarget: 2, passes: 15, passDone: 11, tackles: 6, saves: 2 };
-    game.stats.possession = { blue: 38, red: 28 };
+    game.timeLeft = 38;
+    game.stats.blue = { shots: 6, onTarget: 3, passes: 18, passDone: 14, tackles: 5, saves: 2, through: 2, throughDone: 1 };
+    game.stats.red = { shots: 5, onTarget: 2, passes: 15, passDone: 11, tackles: 6, saves: 2, through: 1, throughDone: 1 };
+    game.stats.possession = { blue: 44, red: 38 };
     game.momentum = 0.45;
-    placePlayer('blue-4', 936, 452, -0.22);
-    placePlayer('blue-3', 796, 300, 0.12);
-    placePlayer('blue-1', 838, 560, -0.3);
-    placePlayer('blue-2', 540, 500, -0.1);
+    placePlayer('blue-3', 742, 344, -0.18);
+    placePlayer('blue-4', 902, 248, 0.42);
+    placePlayer('blue-1', 820, 566, -0.3);
+    placePlayer('blue-2', 520, 486, -0.1);
     placePlayer('blue-0', 105, 392, 0);
-    placePlayer('red-1', 1026, 372, Math.PI + 0.3);
-    placePlayer('red-2', 1046, 522, Math.PI - 0.25);
-    placePlayer('red-3', 884, 238, Math.PI);
-    placePlayer('red-4', 742, 512, Math.PI);
-    placePlayer('red-0', 1182, 388, Math.PI);
+    placePlayer('red-1', 1018, 300, Math.PI + 0.3);
+    placePlayer('red-2', 1052, 536, Math.PI - 0.25);
+    placePlayer('red-3', 858, 470, Math.PI);
+    placePlayer('red-4', 700, 540, Math.PI);
+    placePlayer('red-0', 1182, 392, Math.PI);
+    const mid = playerById('blue-3');
     const fwd = playerById('blue-4');
     fwd.goals = 1;
     fwd.shots = 3;
-    fwd.stamina = 0.72;
-    game.ball.owner = fwd;
-    game.ball.lastTouch = fwd;
-    game.ball.x = fwd.x + 22;
-    game.ball.y = fwd.y - 4;
-    game.activeId = fwd.id;
-    input.pointer = { x: FIELD.right, y: FIELD.cy - 46, down: true };
-    game.charging = true;
-    input.chargeHeld = true;
-    game.charge = 0.8;
-    spawnDust(918, 460, 5);
-    commentary('Blue pressing for the winner — #9 shapes to shoot!');
+    fwd.stamina = 0.78;
+    fwd.vx = 190;
+    fwd.vy = 120;
+    fwd.runPhase = 2.4;
+    mid.stamina = 0.84;
+    game.ball.owner = mid;
+    game.ball.lastTouch = mid;
+    game.ball.x = mid.x + 20;
+    game.ball.y = mid.y - 4;
+    game.activeId = mid.id;
+    // Aim the mouse at the space #9 is attacking so the live
+    // through-ball preview picks his diagonal run.
+    const preview = throughPreview(mid, angleTo(mid, { x: 1045, y: 352 }));
+    input.pointer = preview ? { x: preview.lead.x, y: preview.lead.y, down: false } : { x: 1045, y: 352, down: false };
+    game.charging = false;
+    input.chargeHeld = false;
+    game.charge = 0;
+    spawnDust(884, 262, 5);
+    commentary('Blue #9 spins in behind — the through-ball is on!');
   } else if (name === 'goal') {
     game.mode = 'goal';
+    game.cup = { active: true, round: 2, state: 'in', lastResult: null };
+    game.difficulty = 'hard';
     game.score = { blue: 3, red: 2 };
-    game.timeLeft = 41;
+    game.timeLeft = 29;
     game.lastScorer = 'blue';
     game.goalTimer = 1.7;
-    game.stats.blue = { shots: 8, onTarget: 5, passes: 21, passDone: 16, tackles: 6, saves: 2 };
-    game.stats.red = { shots: 6, onTarget: 3, passes: 17, passDone: 12, tackles: 5, saves: 2 };
+    game.stats.blue = { shots: 8, onTarget: 5, passes: 21, passDone: 16, tackles: 6, saves: 3, through: 3, throughDone: 2 };
+    game.stats.red = { shots: 7, onTarget: 3, passes: 17, passDone: 12, tackles: 5, saves: 2, through: 2, throughDone: 1 };
     game.stats.possession = { blue: 44, red: 35 };
     game.momentum = 0.6;
     placePlayer('blue-4', 1052, 436, -0.2);
@@ -2112,12 +2709,28 @@ function setupScenario(name) {
     const scorer = playerById('blue-4');
     scorer.goals = 2;
     scorer.shots = 4;
+    scorer.kickTimer = 0.3;
+    scorer.kickDir = -0.2;
     game.lastScorerPlayer = scorer;
     game.ball.owner = null;
     game.ball.x = FIELD.right + 16;
     game.ball.y = FIELD.cy - 22;
     game.ball.vx = 0;
     game.ball.vy = 0;
+    game.ball.shotOrigin = { x: scorer.x, y: scorer.y };
+    // Instant replay of the winner: trajectory from #9's boot into
+    // the far corner, shown on the pitch and in the replay panel.
+    game.replay = {
+      team: 'blue',
+      scorerLabel: 'Blue #9',
+      scorerId: scorer.id,
+      fromX: scorer.x,
+      fromY: scorer.y,
+      toX: game.ball.x,
+      toY: game.ball.y,
+      chip: false,
+      scoreLine: '3–2'
+    };
     game.activeId = 'blue-4';
     game.netBulge = { side: 'right', t: 0.85 };
     spawnConfetti(FIELD.right - 25, FIELD.cy, 'blue');
@@ -2131,8 +2744,8 @@ function setupScenario(name) {
     game.score = { blue: 3, red: 2 };
     game.timeLeft = 0;
     game.cup = { active: true, round: 2, state: 'in', lastResult: 'won' };
-    game.stats.blue = { shots: 9, onTarget: 5, passes: 24, passDone: 19, tackles: 7, saves: 3 };
-    game.stats.red = { shots: 7, onTarget: 3, passes: 19, passDone: 13, tackles: 5, saves: 2 };
+    game.stats.blue = { shots: 9, onTarget: 5, passes: 24, passDone: 19, tackles: 7, saves: 3, through: 4, throughDone: 3 };
+    game.stats.red = { shots: 7, onTarget: 3, passes: 19, passDone: 13, tackles: 5, saves: 2, through: 3, throughDone: 1 };
     game.stats.possession = { blue: 68, red: 52 };
     const star = playerById('blue-4');
     star.goals = 2;
@@ -2155,8 +2768,11 @@ function publicState() {
     elapsed: game.elapsed,
     activeId: game.activeId,
     ownerId: game.ball.owner ? game.ball.owner.id : null,
-    ball: { x: game.ball.x, y: game.ball.y, vx: game.ball.vx, vy: game.ball.vy, z: game.ball.z },
-    players: game.players.map(p => ({ id: p.id, team: p.team, role: p.role, x: p.x, y: p.y, vx: p.vx, vy: p.vy, stamina: p.stamina, goals: p.goals, saves: p.saves })),
+    ball: { x: game.ball.x, y: game.ball.y, vx: game.ball.vx, vy: game.ball.vy, z: game.ball.z, through: game.ball.through, throughTarget: game.ball.throughTarget },
+    saveBanner: game.saveBanner,
+    replay: game.replay,
+    lastThrough: game.lastThrough,
+    players: game.players.map(p => ({ id: p.id, team: p.team, role: p.role, x: p.x, y: p.y, vx: p.vx, vy: p.vy, stamina: p.stamina, goals: p.goals, saves: p.saves, throughRun: p.throughRun })),
     stats: JSON.parse(JSON.stringify(game.stats)),
     difficulty: game.difficulty,
     formation: game.formationKey,
@@ -2189,6 +2805,16 @@ window.__SOCCER__ = {
   pass: () => {
     const active = activePlayer();
     return active ? passBall(active, angleTo(active, input.pointer)) : false;
+  },
+  through: () => {
+    const active = activePlayer();
+    return active ? throughBall(active, angleTo(active, input.pointer)) : false;
+  },
+  throughPreview: () => {
+    const active = activePlayer();
+    if (!active) return null;
+    const preview = throughPreview(active, angleTo(active, input.pointer));
+    return preview ? { runnerId: preview.runner.id, lead: preview.lead, score: preview.score } : null;
   },
   tackle: () => {
     const active = activePlayer();
