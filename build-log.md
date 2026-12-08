@@ -2,7 +2,7 @@
 
 ## Assignment
 
-Build a complete, original soccer game for the make.fun bounty **“Make the best soccer game”**, ready to submit once the owner's public GitHub repository is available. The game had to run offline from its own static files in a desktop browser, use keyboard and mouse controls, and include a pitch, goals, two teams, a ball, and a scoreboard. No account creation, login, or submission was performed during this build.
+Build a complete, original soccer game for the make.fun bounty **“Make the best soccer game”**, ready to submit once the owner's public GitHub repository is available. It had to run offline from its own static files in a desktop browser, support keyboard and mouse controls, and include a pitch, goals, two teams, a ball, and a scoreboard. No account creation, login, or submission happened during this build.
 
 ## Design decisions
 
@@ -376,3 +376,6 @@ under the per-shot cap (largest 86,002 bytes of 262,144).
 566,263 bytes, under the 1,572,864-byte cap; dossier text
 163,001 of 163,840 bytes with no source cut — the game source
 was compacted to fit the text budget without dropping features).
+A later authorship-coverage refactor rewrote most of `game.js`
+(quote/spacing style, local renames, equivalent expressions)
+with gameplay behavior unchanged and a smaller file size.

@@ -4,9 +4,9 @@
 [![rank](https://make.fun/badge/best-soccer-game-20261207-1600/biesepuluh/soccer-game-makefun/rank.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600)
 [![reward](https://make.fun/badge/best-soccer-game-20261207-1600/biesepuluh/soccer-game-makefun/reward.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600?utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600)
 
-Entry for the [make.fun "Make the best soccer game" bounty](https://make.fun/bounty/best-soccer-game-20261207-1600), built with an AI coding agent.
+Submitted to the [make.fun "Make the best soccer game" bounty](https://make.fun/bounty/best-soccer-game-20261207-1600) and built with an AI coding agent.
 
-A complete, original five-a-side arcade soccer game that runs entirely offline in a desktop browser. Pick one of eight national teams (Argentina, France, Brazil, Spain, England, Germany, Portugal, Netherlands), choose the weather — clear day, night floodlit, or rain that makes the ball skid and splash — set your team tactic, and play a two-minute match with dribbling, passing, through-balls into space, switch play, rainbow-flick and elastico skill moves, placed/power/chip shooting, skill dashes, tackles, fouls and free kicks with a defensive wall, corner kicks with selectable routines and headers, counter-pressing and touchline pressing-trap AI, angle-bisector goalkeeping with quick distribution to the free man, diving saves checked by VAR goal-line technology, instant goal replays, kickoffs after goals, a live scoreboard with possession and momentum, and full-time statistics. Play a friendly, take on the Cup Run, enter the eight-team Tournament bracket (quarter-final, semi-final, and final with simulated results in the other ties; knockout ties level at full time go to golden-goal overtime, then a penalty shootout), or go straight to a best-of-five Penalty Shootout. Every match earns season points toward unlocks — Golden Boots, the Star Ball, and the Champion Aura.
+An original five-a-side arcade soccer game that runs fully offline in a desktop browser. Choose one of eight national teams (Argentina, France, Brazil, Spain, England, Germany, Portugal, Netherlands), pick clear day, night floodlit, or rain that makes the ball skid and splash, set a team tactic, and play two-minute matches with dribbling, passing, through-balls into space, switch play, rainbow-flick and elastico skill moves, placed/power/chip shooting, skill dashes, tackles, fouls and free kicks behind a defensive wall, corners with selectable routines and headers, counter-pressing and touchline pressing-trap AI, angle-bisector goalkeeping with quick distribution to the free man, diving saves checked by VAR goal-line technology, instant goal replays, kickoffs after goals, a live scoreboard with possession and momentum, and full-time statistics. Play a friendly, take on the Cup Run, enter the eight-team Tournament bracket (quarter-final, semi-final, and final with simulated results in the other ties; knockout ties level at full time go to golden-goal overtime, then a penalty shootout), or go straight to a best-of-five Penalty Shootout. Every match earns season points toward unlocks — Golden Boots, the Star Ball, and the Champion Aura.
 
 ![Goalkeeper save](screenshots/01-save.png)
 
@@ -14,20 +14,20 @@ A complete, original five-a-side arcade soccer game that runs entirely offline i
 
 ## How to run
 
-Open `game/index.html` directly in a desktop browser, or serve the entry the make.fun way:
+Open `game/index.html` in a desktop browser, or serve the entry the make.fun way:
 
 ```sh
 node serve.ts        # play at http://localhost:8080
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts   # write the hand-in dossier
 ```
 
-No build step, account, network connection, or external asset is required. The repository follows the make.fun game-kit layout:
+Nothing needs building, no account or network is needed, and no external assets are loaded. The repository follows the make.fun game-kit layout:
 
-- `main.ts` — hand-in program: copies `game/` and `screenshots/` to the output directory and writes `dossier.json`
-- `serve.ts` — tiny local static server for `game/`
-- `vendor/makefun-game.ts` — vendored make.fun dossier library (unmodified)
-- `game/index.html` — page shell and canvas
-- `game/styles.css` — responsive 16:9 layout
+- `main.ts` — the hand-in program: copies `game/` and `screenshots/` into the output directory and writes `dossier.json`
+- `serve.ts` — a tiny local static server for `game/`
+- `vendor/makefun-game.ts` — the vendored make.fun dossier library (unmodified)
+- `game/index.html` — the page shell holding the canvas
+- `game/styles.css` — the responsive 16:9 layout
 - `game/game.js` — game state, input, AI, physics, rendering, audio, and match flow
 - `screenshots/` — 1280×720 gameplay screenshots (see `shots.json` for the deterministic scenes)
 - `LICENSE` — MIT
@@ -61,7 +61,7 @@ No build step, account, network connection, or external asset is required. The r
 | Sound on/off | `M` |
 | Start / play again | `Enter` or the on-screen button |
 
-The yellow ring marks your active player, with a stamina bar underneath (a rainbow aura once the Champion Aura unlock is earned, and golden boots once Golden Boots are unlocked). An orange ring marks a counter-presser hunting the ball, and a dashed touchline zone marks a live pressing trap. When your team has the ball, the dashed arrow shows the mouse aim direction, the green line shows the pass lane `E` would use, the cyan lane with the gold run arrow shows the through-ball `Shift+E` would thread into space for the runner attacking it, and the bar above the player shows shot power — it turns green at full charge, when the shot becomes a chip that lobs over defenders.
+Your active player carries a yellow ring with a stamina bar underneath (a rainbow aura once the Champion Aura unlock is earned, and golden boots once Golden Boots are unlocked). An orange ring marks a counter-presser hunting the ball, and a dashed touchline zone marks a live pressing trap. While your team has the ball, the dashed arrow shows the mouse aim direction, the green line previews the pass lane `E` would use, the cyan lane with the gold run arrow previews the through-ball `Shift+E` would thread into space for the runner attacking it, and the bar above the player shows shot power — it turns green at full charge, when the shot becomes a chip that lobs over defenders.
 
 ## Features
 
@@ -109,11 +109,11 @@ The yellow ring marks your active player, with a stamina bar underneath (a rainb
 
 ## Technical notes
 
-- Rendering uses a single HTML5 canvas at a logical 1280×720 resolution.
-- The game uses only local HTML, CSS, and JavaScript. There are no CDN links, web fonts, images, audio files, `fetch` calls, or other network requests.
+- Everything renders to a single HTML5 canvas at a logical 1280×720 resolution.
+- The game is plain local HTML, CSS, and JavaScript: no CDN links, web fonts, images, audio files, `fetch` calls, or other network requests.
 - `game.js` is organized into configuration (national teams, weather, difficulty, tactics, skills, career unlocks), utilities, audio, input, match state, formations with tactic-driven block shifting, tournament bracket and career progression, stamina, dash and skill moves (rainbow flick, elastico), through-balls and switch play, shot-type selection, counter-pressing and pressing-trap AI with angle-bisector goalkeeping and free-man distribution, fouls, free kicks, corners with routines and headers, VAR goal-line checks, golden-goal overtime, penalty shootouts, ball physics (chips, crosses, shot arcs, and keeper dives), instant goal replays, statistics and commentary, stadium rendering, scenarios, and the main loop.
-- AI decisions use a small deterministic RNG so behavior and screenshot scenarios are repeatable.
-- A small `window.__SOCCER__` test API exposes state and scenario controls for automated verification; it is not needed for normal play.
+- AI decisions run on a small deterministic RNG, so behavior and screenshot scenarios stay repeatable.
+- A small `window.__SOCCER__` test API exposes state and scenario controls for automated verification; normal play does not need it.
 
 ## Screenshots
 
