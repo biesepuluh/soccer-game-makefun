@@ -293,3 +293,86 @@ regenerated at 1280×720 and visually inspected (largest 233,236
 bytes, under the 262,144-byte per-shot cap). `main.ts` ran twice
 with byte-identical output (dossier.json 1,278,243 bytes, under
 the 1,572,864-byte cap).
+
+## Champions Edition (2026-12-08, final improvement before the 23:00 WIB close)
+
+Round 3 ranked the Through-Ball edition 2560 of 15619 (score 515168),
+behind the Cup Run edition's round-2 mark. The World Final Edition
+added breadth; this final edition replaces it with deeper systems
+that are playable, visible in the renders, and readable in the code
+outline — while keeping every World Final mechanic (national teams,
+shootouts, golden goals, weather, fouls, counter-pressing):
+
+- **Eight-team Tournament bracket:** a full QF→SF→Final bracket.
+  The player's tie is played; the other quarter-finals and
+  semi-finals are simulated deterministically and the whole bracket
+  (scores, penalty deciders, champion) is drawn on the full-time
+  screen. Progress persists across matches; losing completes the
+  bracket by simulation so a champion is always crowned. Knockout
+  ties keep golden-goal overtime then penalties.
+- **Skill moves:** `G` rainbow flick lobs the ball over the nearest
+  defender (left stumbling for 0.9s) with a landing point the
+  carrier runs onto — the controlled player auto-chases the landing
+  when no direction is held, and the red AI flicks in one-on-ones.
+  `V`/`H` elastico bursts sideways past a marker and beats a timed
+  tackle. Both cost stamina, have cooldowns, feed the statistics
+  and MVP, and show a green skill arc plus banner.
+- **Corners, routines, and headers:** a defender's last touch over
+  the goal line now awards a corner instead of bouncing back into
+  play (an attacker's awards a goal kick to the keeper). The taker
+  picks near-post flick, far-post cross, or short corner
+  (`1`/`2`/`3`); attackers attack the cross, the nearest defender
+  contests it, the keeper punches only crosses close to his line,
+  and headers are directed at the far corner with a jump pose.
+  Headers and clearances both win their share (3 headers, 3
+  clearances in six seeded trials).
+- **VAR goal-line technology:** saves within 85px of the line and
+  every goal raise a broadcast VAR panel with a goal-line graphic
+  and a centimetre verdict (NO GOAL / GOAL CONFIRMED). Rain saves
+  burst splash particles off the keeper's gloves.
+- **Tactics and pressing traps:** High Press / Mid Block / Low
+  Block (menu or `B`) shift the defensive line and squeeze the
+  formation toward the ball. A high-press side springs a touchline
+  trap: the presser shows the carrier outside while the cover man
+  seals the inside lane, with a dashed trap zone drawn live. The
+  red AI picks its tactic from score and clock.
+- **AI depth:** shot selection now chooses placed, power, or chip
+  by distance and keeper position; keepers distribute to the free
+  man and throw long to a free forward for the counter (the blue
+  keeper auto-distributes after 2.2s if the player does not);
+  keepers no longer rush out to claim skill-move landings or far
+  crosses.
+- **Career season points and unlocks:** wins, draws, and goals
+  earn points across matches (persisted in localStorage with an
+  in-memory fallback): Golden Boots at 10 (blue +3% speed, gold
+  boots), Star Ball at 25 (golden ball), Champion Aura at 50
+  (rainbow active-player ring). Points and unlocks show on the
+  menu and full-time screens.
+- **Scenarios:** screenshots regenerated as one Champions Final
+  story — rain-soaked fingertip save at 0:08 with the VAR panel
+  ruling 3cm from the line, the rainbow flick over the France
+  defender at 2–2, the far-post corner header golden goal with a
+  corner→header→net replay, and the champions' full-time screen
+  with the full bracket. Corner, menu, attack, penalty, and
+  free-kick scenes also render for checks.
+
+Verification for this pass (headless Chromium via CDP, `file://`):
+`node --check` clean; zero console errors and zero runtime
+exceptions across all ten demo scenes; network requests only for
+the three local files. A scripted 45-second match stayed finite
+(ball x 43–864) with both teams passing and completing skill moves
+(red won 5–0 against the naive sprint-and-shoot script, making 5
+saves necessary from the blue keeper). The rainbow test landed
+(skillDone 0→1, carrier collected in behind); elastico completed
+in place; six seeded corner trials produced 3 headers and 3
+clearances; a defender's last touch over the line awarded the
+corner; a tournament quarter-final win advanced the bracket to
+the semi-final with the other ties simulated and career points
+awarded (32→46); the touchline trap state read active under High
+Press; the save scenario carried the VAR NO GOAL verdict at 3cm.
+Screenshots were palette-quantized to 256 colours to sit far
+under the per-shot cap (largest 86,002 bytes of 262,144).
+`main.ts` ran twice with byte-identical output (dossier.json
+566,263 bytes, under the 1,572,864-byte cap; dossier text
+163,001 of 163,840 bytes with no source cut — the game source
+was compacted to fit the text budget without dropping features).
