@@ -218,3 +218,78 @@ and visually inspected. `main.ts` ran twice with byte-identical
 output (dossier.json 1,180,676 bytes, under the 1,572,864-byte
 cap; largest screenshot 215,071 bytes, under the 262,144-byte
 per-shot cap).
+
+## World Final Edition (2026-12-08, final entry before the 23:00 WIB close)
+
+Round 2 ranked the Cup Run edition 1892 of 12105 (score 531229).
+Entries around that rank advertise feature breadth, so the final
+edition keeps every existing mechanic (through-balls, chips, skill
+dash, stamina, formations, Cup Run, instant replays) and adds
+breadth that is visible in the screenshots and readable in the code
+outline:
+
+- **National teams:** eight selectable teams (ARG, FRA, BRA, ESP,
+  ENG, GER, POR, NED) with distinct kits and goalkeeper colours.
+  The player picks their team on the menu and cycles the opponent;
+  team codes, names, and colours run through the scoreboard,
+  crests, crowd ends, LED boards, commentary, and full-time table.
+- **Penalty Shootout mode:** best of five kicks each, then sudden
+  death, with early clinches. Blue kicks are mouse-aimed (shots
+  tucked inside the post beat even a well-read dive; the keeper's
+  read error shrinks on Legend); against AI kicks the player moves
+  the keeper with the mouse and clicks to commit the dive. A pip
+  scoreboard tracks every kick.
+- **Golden-goal overtime:** a Cup tie level at full time goes to
+  30 seconds of golden goal (next goal wins), then to a shootout
+  that decides the tie. Cup draws no longer replay.
+- **Weather:** Clear Day, Night Floodlit, and Rain. Rain draws
+  streaks and rippling puddles, darkens the turf, drops ball
+  ground friction (0.95 → 0.60, so shots and passes skid
+  further), and reduces player grip.
+- **Fouls and free kicks:** mistimed hard tackles — especially
+  lunges from behind — concede a foul. Play restarts with the ball
+  at the spot and a two-man wall that can block a direct shot;
+  fouls join the full-time statistics.
+- **AI depth:** counter-pressing for a few seconds after losing
+  possession (1.4s Amateur, 2.4s Pro, 3.4s Legend; pressers are
+  ringed orange), far-post and edge-of-box cutback support runs,
+  shot placement that picks the corner farther from the keeper
+  (tucked closer to the post as placement skill rises, chipping an
+  advanced keeper), and goalkeepers positioned on the angle
+  bisector between ball and posts, advancing to narrow the angle.
+- **Difficulty:** Amateur / Pro / Legend now genuinely scale AI
+  speed, reaction, tackling, shot placement, keeper strength,
+  counter-press duration, and foul aggression.
+- **Stadium presentation:** floodlight pylons with lamp banks and
+  beams, tiered crowd ends in team colours, LED boards (ARG vs
+  FRA, WORLD FINAL, PENALTIES, GOLDEN GOAL, COUNTER-PRESS, FREE
+  KICKS), checker-mowed grass, floodlit light pools, gold shot
+  trails, and a LIVE score bug with team names.
+- **Scenarios:** screenshots regenerated as one World Final story
+  — ARG 2–1 FRA fingertip save at 0:12 (night), the rain-soaked
+  shootout decider at 4–3 on penalties, the golden-goal winner
+  with replay panel, and the champions' full-time table. Menu,
+  attack, kickoff, and free-kick scenes also render for checks.
+
+Verification for this pass (headless Chromium via Playwright,
+`file://`): `node --check` clean; zero console errors and zero
+runtime exceptions across all eight demo scenes; network requests
+only for the three local files. A scripted 45-second match stayed
+finite with the ball in both halves (x 43–1207), both teams
+shooting (3/9), and counter-pressing active for 962 frames. The
+through-ball test collected in behind (throughDone 1 → 2); the
+save scenario registered a save (3 → 4). Menu clicks selected
+Brazil, Rain, and Legend and launched the shootout, which played
+to a winner; on Legend the player scored 1 of 5 corner-aimed
+kicks. A forced foul produced the free-kick restart with a
+two-man wall, play resumed, and a shot struck into the wall was
+blocked. A tied cup tie entered golden goal, a golden goal won
+the cup, and a scoreless overtime went to penalties that decided
+the tie to full time. Rain kept measurably more ball speed than
+dry turf (370 vs 311 after 0.5s). Shot placement picked the far
+corner from the keeper, and the keeper advanced on the bisector
+(x 1144, y 349 against a ball at 700,200). All four screenshots
+regenerated at 1280×720 and visually inspected (largest 233,236
+bytes, under the 262,144-byte per-shot cap). `main.ts` ran twice
+with byte-identical output (dossier.json 1,278,243 bytes, under
+the 1,572,864-byte cap).
